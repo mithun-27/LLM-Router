@@ -37,11 +37,17 @@ class OpenRouterConnector:
                             break
                         try:
                             chunk = json.loads(line)
+                            if "error" in chunk:
+                                print(f"OpenRouter API Error: {chunk['error']}")
+                                yield f"API Error: {chunk['error'].get('message')}"
+                                break
                             content = chunk['choices'][0]['delta'].get('content', '')
                             if content:
                                 yield content
-                        except:
+                        except Exception as e:
+                            print(f"Chunk parsing error: {e} | Line: {line}")
                             continue
+
         except Exception as e:
             print(f"OpenRouter Stream Error: {e}")
             yield f"Error: {str(e)}"

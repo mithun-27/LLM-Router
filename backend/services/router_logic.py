@@ -18,7 +18,7 @@ class RoutingEngine:
     # Model mapping with provider info
     ROUTING_CONFIG = {
         "Simple": {"model": "qwen2.5:3b", "provider": "ollama"},
-        "Medium": {"model": "google/gemma-4-26b-a4b-it:free", "provider": "openrouter"},
+        "Medium": {"model": "openrouter/free", "provider": "openrouter"},
         "Complex": {"model": "minimax/minimax-m2.5:free", "provider": "openrouter"}
     }
 
