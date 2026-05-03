@@ -1,8 +1,11 @@
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from sqlmodel import Session, select
 from typing import List
 import uvicorn
+import json
+import time
 
 from backend.database import engine, create_db_and_tables, get_session
 from backend.models import RequestLog, ModelMetrics
@@ -28,62 +31,63 @@ async def route_query(query_data: dict, session: Session = Depends(get_session))
     if not query:
         raise HTTPException(status_code=400, detail="Query is required")
 
-    # 1. Classify
     complexity = QueryClassifier.classify(query)
-    
-    # 2. Get Route Configuration
     route = RoutingEngine.get_route(complexity)
     model_name = route["model"]
     provider = route["provider"]
     
-    # 3. Call Model via appropriate connector
-    try:
-        if provider == "ollama":
-            result = OllamaConnector.generate_response(model_name, query)
-        else:
-            result = OpenRouterConnector.generate_response(model_name, query)
-    except Exception as e:
-        import traceback
-        print(f"--- ROUTING ERROR ---")
-        print(f"Provider: {provider}, Model: {model_name}")
-        print(f"Error: {str(e)}")
-        traceback.print_exc()
+    async def event_generator():
+        start_time = time.time()
+        full_response = ""
         
-        # Global Fallback: try Ollama qwen2.5:3b as a last resort
         try:
-            print(f"Falling back to local model qwen2.5:3b")
-            result = OllamaConnector.generate_response("qwen2.5:3b", query)
-        except Exception as fallback_error:
-            print(f"Fallback also failed: {str(fallback_error)}")
-            raise HTTPException(status_code=500, detail=f"All models failed: {str(fallback_error)}")
+            if provider == "ollama":
+                stream = OllamaConnector.generate_response_stream(model_name, query)
+            else:
+                stream = OpenRouterConnector.generate_response_stream(model_name, query)
+            
+            for chunk in stream:
+                full_response += chunk
+                yield chunk
+            
+            latency = time.time() - start_time
+            tokens = (len(query) + len(full_response)) // 4
+            
+            # Mock cost calculation
+            if provider == "ollama":
+                cost = tokens * 0.00001
+            elif "minimax" in model_name:
+                cost = tokens * 0.0002
+            else:
+                cost = tokens * 0.00005
 
+            # Save to DB after stream finishes
+            with Session(engine) as db_session:
+                log = RequestLog(
+                    query=query,
+                    response=full_response,
+                    model_used=model_name,
+                    complexity=complexity,
+                    latency=latency,
+                    tokens=tokens,
+                    cost=cost
+                )
+                db_session.add(log)
+                
+                metrics = db_session.get(ModelMetrics, model_name)
+                if not metrics:
+                    metrics = ModelMetrics(model_name=model_name)
+                    db_session.add(metrics)
+                metrics.total_calls += 1
+                metrics.total_cost += cost
+                metrics.avg_latency = (metrics.avg_latency * (metrics.total_calls - 1) + latency) / metrics.total_calls
+                
+                db_session.commit()
+                
+        except Exception as e:
+            yield f"Error: {str(e)}"
 
-    # 4. Log Request
-    log = RequestLog(
-        query=query,
-        response=result["response"],
-        model_used=result["model"],
-        complexity=complexity,
-        latency=result["latency"],
-        tokens=result["tokens"],
-        cost=result["cost"]
-    )
-    session.add(log)
-    
-    # 5. Update Metrics
-    metrics = session.get(ModelMetrics, result["model"])
-    if not metrics:
-        metrics = ModelMetrics(model_name=result["model"])
-        session.add(metrics)
-    
-    metrics.total_calls += 1
-    metrics.total_cost += result["cost"]
-    metrics.avg_latency = (metrics.avg_latency * (metrics.total_calls - 1) + result["latency"]) / metrics.total_calls
-    
-    session.commit()
-    session.refresh(log)
-    
-    return log
+    return StreamingResponse(event_generator(), media_type="text/plain")
 
 @app.get("/logs", response_model=List[RequestLog])
 async def get_logs(session: Session = Depends(get_session)):

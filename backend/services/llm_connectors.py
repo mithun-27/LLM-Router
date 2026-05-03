@@ -2,86 +2,62 @@ import httpx
 import time
 import ollama
 import os
+import json
 from dotenv import load_dotenv
-from typing import Dict, Any
+from typing import Dict, Any, Generator
 
 load_dotenv()
 
 class OpenRouterConnector:
     API_KEY = os.getenv("OPENROUTER_API_KEY")
-
     BASE_URL = "https://openrouter.ai/api/v1/chat/completions"
 
     @staticmethod
-    def generate_response(model_name: str, query: str) -> Dict[str, Any]:
-        start_time = time.time()
-        
+    def generate_response_stream(model_name: str, query: str) -> Generator[str, None, None]:
         headers = {
             "Authorization": f"Bearer {OpenRouterConnector.API_KEY}",
-            "HTTP-Referer": "http://localhost:3000",
+            "HTTP-Referer": "http://localhost:5173",
             "X-Title": "Smart LLM Router",
             "Content-Type": "application/json"
         }
         
         data = {
             "model": model_name,
-            "messages": [{"role": "user", "content": query}]
+            "messages": [{"role": "user", "content": query}],
+            "stream": True
         }
 
         try:
-            with httpx.Client(timeout=60.0) as client:
-                response = client.post(OpenRouterConnector.BASE_URL, headers=headers, json=data)
-                response.raise_for_status()
-                result = response.json()
-                
-                content = result['choices'][0]['message']['content']
-                latency = time.time() - start_time
-                
-                usage = result.get('usage', {})
-                prompt_tokens = usage.get('prompt_tokens', len(query) // 4)
-                completion_tokens = usage.get('completion_tokens', len(content) // 4)
-                total_tokens = prompt_tokens + completion_tokens
-                
-                # Mock cost differentiation
-                if "minimax" in model_name:
-                    cost = total_tokens * 0.0002
-                else:
-                    cost = total_tokens * 0.00005
-                
-                return {
-                    "response": content,
-                    "latency": latency,
-                    "tokens": total_tokens,
-                    "cost": cost,
-                    "model": model_name
-                }
+            with httpx.stream("POST", OpenRouterConnector.BASE_URL, headers=headers, json=data, timeout=60.0) as response:
+                for line in response.iter_lines():
+                    if line:
+                        if line.startswith("data: "):
+                            line = line[6:]
+                        if line == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(line)
+                            content = chunk['choices'][0]['delta'].get('content', '')
+                            if content:
+                                yield content
+                        except:
+                            continue
         except Exception as e:
-            print(f"OpenRouter Error: {e}")
-            raise Exception(f"OpenRouter error: {str(e)}")
+            print(f"OpenRouter Stream Error: {e}")
+            yield f"Error: {str(e)}"
 
 class OllamaConnector:
     @staticmethod
-    def generate_response(model_name: str, query: str) -> Dict[str, Any]:
-        start_time = time.time()
+    def generate_response_stream(model_name: str, query: str) -> Generator[str, None, None]:
         try:
-            response = ollama.chat(model=model_name, messages=[
-                {'role': 'user', 'content': query},
-            ])
-            latency = time.time() - start_time
-            
-            content = response['message']['content']
-            tokens = (len(query) + len(content)) // 4
-            
-            # Local models are cheapest
-            cost = tokens * 0.00001 
-            
-            return {
-                "response": content,
-                "latency": latency,
-                "tokens": tokens,
-                "cost": cost,
-                "model": model_name
-            }
+            # Using ollama library for streaming
+            stream = ollama.chat(
+                model=model_name,
+                messages=[{'role': 'user', 'content': query}],
+                stream=True,
+            )
+            for chunk in stream:
+                yield chunk['message']['content']
         except Exception as e:
-            print(f"Ollama Error: {e}")
-            raise Exception(f"Ollama error: {str(e)}")
+            print(f"Ollama Stream Error: {e}")
+            yield f"Error: {str(e)}"

@@ -8,15 +8,11 @@ import {
   Cpu, 
   Layers,
   History,
-  TrendingUp,
-  RefreshCw
+  TrendingUp
 } from 'lucide-react';
 import { 
-  LineChart, 
-  Line, 
   XAxis, 
   YAxis, 
-  CartesianGrid, 
   Tooltip, 
   ResponsiveContainer,
   AreaChart,
@@ -33,7 +29,7 @@ interface LogEntry {
   model_used: string;
   complexity: string;
   latency: number;
-  tokens: int;
+  tokens: number;
   cost: number;
   timestamp: string;
 }
@@ -51,6 +47,7 @@ function App() {
   const [metrics, setMetrics] = useState<Metric[]>([]);
   const [loading, setLoading] = useState(false);
   const [activeLog, setActiveLog] = useState<LogEntry | null>(null);
+  const [streamingText, setStreamingText] = useState('');
 
   const fetchData = async () => {
     try {
@@ -74,16 +71,36 @@ function App() {
   const handleRoute = async () => {
     if (!query.trim()) return;
     setLoading(true);
+    setStreamingText('');
+    setActiveLog(null);
+    
     try {
-      const res = await axios.post(`${API_BASE}/route`, { query });
-      setLogs([res.data, ...logs]);
-      setActiveLog(res.data);
-      setQuery('');
-      fetchData();
-    } catch (error) {
-      alert("Error routing query. Please check if the backend and models (Ollama/OpenRouter) are reachable.");
-    } finally {
+      const response = await fetch(`${API_BASE}/route`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query })
+      });
 
+      if (!response.body) return;
+      
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let accumulatedResponse = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        
+        const chunk = decoder.decode(value, { stream: true });
+        accumulatedResponse += chunk;
+        setStreamingText(accumulatedResponse);
+      }
+      
+      setQuery('');
+      setTimeout(fetchData, 1000); // Wait for DB sync
+    } catch (error) {
+      alert("Error routing query. Please check your connections.");
+    } finally {
       setLoading(false);
     }
   };
@@ -134,7 +151,7 @@ function App() {
             <textarea 
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Enter your prompt here (e.g. 'Explain quantum physics' or 'Hi')..."
+              placeholder="Enter your prompt here..."
             />
             <button onClick={handleRoute} disabled={loading || !query.trim()}>
               {loading ? <div className="loader"></div> : <><Send size={18} /> Route Query</>}
@@ -180,8 +197,8 @@ function App() {
                   className="log-item"
                   initial={{ opacity: 0, x: -20 }}
                   animate={{ opacity: 1, x: 0 }}
-                  onClick={() => setActiveLog(log)}
-                  style={{cursor: 'pointer', background: activeLog?.id === log.id ? 'rgba(255,255,255,0.05)' : 'transparent'}}
+                  onClick={() => { setActiveLog(log); setStreamingText(''); }}
+                  style={{cursor: 'pointer', background: (activeLog?.id === log.id && !streamingText) ? 'rgba(255,255,255,0.05)' : 'transparent'}}
                 >
                   <div className="log-header">
                     <span className="log-query">{log.query}</span>
@@ -190,7 +207,6 @@ function App() {
                   <div className="log-meta">
                     <span><Cpu size={12} /> {log.model_used}</span>
                     <span><Clock size={12} /> {log.latency.toFixed(2)}s</span>
-                    <span><DollarSign size={12} /> {log.cost.toFixed(5)}</span>
                   </div>
                 </motion.div>
               ))}
@@ -203,7 +219,19 @@ function App() {
             <Activity size={18} /> Live Output
           </h3>
           <div style={{fontSize: '0.9rem', color: '#cbd5e1', lineHeight: '1.6'}}>
-            {activeLog ? (
+            {loading || streamingText ? (
+              <div>
+                <div style={{color: '#94a3b8', marginBottom: '0.5rem'}}>Streaming active route...</div>
+                <div style={{background: 'rgba(0,0,0,0.2)', padding: '1rem', borderRadius: '0.5rem', whiteSpace: 'pre-wrap'}}>
+                  {streamingText}
+                  <motion.span 
+                    animate={{ opacity: [0, 1, 0] }}
+                    transition={{ repeat: Infinity, duration: 0.8 }}
+                    style={{ borderLeft: '2px solid var(--primary)', marginLeft: '2px' }}
+                  />
+                </div>
+              </div>
+            ) : activeLog ? (
               <div>
                 <div style={{color: '#94a3b8', marginBottom: '0.5rem'}}>Model: {activeLog.model_used}</div>
                 <div style={{background: 'rgba(0,0,0,0.2)', padding: '1rem', borderRadius: '0.5rem', whiteSpace: 'pre-wrap'}}>
