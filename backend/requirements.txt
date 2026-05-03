@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+sqlmodel
+ollama
+pydantic
+python-multipart
+httpx
+python-dotenv
+

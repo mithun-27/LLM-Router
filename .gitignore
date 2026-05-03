@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.env.local
+backend/.env
+backend/.env.local
+env/
+venv/
+*.db
+router.db
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+
+# IDEs
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
